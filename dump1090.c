@@ -1987,6 +1987,15 @@ void decodeCPR(struct aircraft *a) {
     if (a->lon > 180) a->lon -= 360;
 }
 
+/* Always positive MOD operation for doubles. Used for surface CPR decoding,
+ * where zone sizes such as 90/60 degrees are not integers, and the reference
+ * position may be negative (southern / western hemisphere). */
+double cprModDouble(double a, double b) {
+    double res = fmod(a, b);
+    if (res < 0) res += b;
+    return res;
+}
+
 /* Decode surface CPR position using local decoding with reference position.
  *
  * Surface position messages use a different CPR encoding than airborne:
@@ -2015,7 +2024,7 @@ void decodeCPRSurface(struct aircraft *a, int fflag, int raw_lat, int raw_lon) {
 
     /* Compute latitude index j from reference latitude. */
     j = (int)floor(ref_lat / dlat) +
-        (int)floor(0.5 + cprModFunction((int)ref_lat, (int)dlat) / dlat -
+        (int)floor(0.5 + cprModDouble(ref_lat, dlat) / dlat -
                    (double)raw_lat / 131072);
 
     lat = dlat * (j + (double)raw_lat / 131072);
@@ -2034,7 +2043,7 @@ void decodeCPRSurface(struct aircraft *a, int fflag, int raw_lat, int raw_lon) {
     ni = cprNFunction(lat, fflag);
     if (ni == 0) ni = 1;  /* Avoid division by zero near poles. */
     m = (int)floor(ref_lon / (90.0 / ni)) +
-        (int)floor(0.5 + cprModFunction((int)ref_lon, (int)(90.0 / ni)) /
+        (int)floor(0.5 + cprModDouble(ref_lon, 90.0 / ni) /
                    (90.0 / ni) - (double)raw_lon / 131072);
     lon = (90.0 / ni) * (m + (double)raw_lon / 131072);
 
