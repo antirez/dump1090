@@ -517,9 +517,18 @@ void *readerThreadEntryPoint(void *arg) {
     MODES_NOTUSED(arg);
 
     if (Modes.filename == NULL) {
-        rtlsdr_read_async(Modes.dev, rtlsdrCallback, NULL,
+        int retval = rtlsdr_read_async(Modes.dev, rtlsdrCallback, NULL,
                               MODES_ASYNC_BUF_NUMBER,
                               MODES_DATA_LEN);
+        /* We never cancel the async read, so if we are here the device
+         * stopped working, for instance because it was disconnected.
+         * Signal the main thread to exit instead of waiting forever. */
+        fprintf(stderr, "Error reading from the RTLSDR device "
+                        "(rtlsdr_read_async returned %d), exiting.\n", retval);
+        pthread_mutex_lock(&Modes.data_mutex);
+        Modes.exit = 1;
+        pthread_cond_signal(&Modes.data_cond);
+        pthread_mutex_unlock(&Modes.data_mutex);
     } else {
         readDataFromFile();
     }
@@ -2977,6 +2986,7 @@ int main(int argc, char **argv) {
     pthread_mutex_lock(&Modes.data_mutex);
     while(1) {
         if (!Modes.data_ready) {
+            if (Modes.exit) break; /* No more data will arrive. */
             pthread_cond_wait(&Modes.data_cond,&Modes.data_mutex);
             continue;
         }
@@ -3015,7 +3025,8 @@ int main(int argc, char **argv) {
     }
 
     rtlsdr_close(Modes.dev);
-    return 0;
+    /* When reading from a device we only get here if the device failed. */
+    return Modes.filename ? 0 : 1;
 }
 
 
