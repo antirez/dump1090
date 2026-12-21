@@ -982,6 +982,42 @@ int bruteForceAP(unsigned char *msg, struct modesMessage *mm) {
     return 0;
 }
 
+/* Decode an altitude in feet encoded with the Gillham code (Mode C), used
+ * by the AC fields when the Q bit is 0. 'ac13' is the 13 bit AC field,
+ * that has the bits in the following order (M and Q are zero):
+ *
+ * C1-A1-C2-A2-C4-A4-M-B1-Q-B2-D2-B4-D4
+ *
+ * D2 D4 A1 A2 A4 B1 B2 B4 are a Gray code counting 500 feet increments,
+ * C1 C2 C4 a Gray code counting 100 feet increments inside them.
+ * Returns 0 if the code is not a valid altitude.
+ *
+ * For more info: http://en.wikipedia.org/wiki/Gillham_code */
+int decodeGillhamAltitude(int ac13) {
+    int gray500 = ((ac13 >> 2) & 1) << 7 |   /* D2 */
+                  (ac13 & 1) << 6 |          /* D4 */
+                  ((ac13 >> 11) & 1) << 5 |  /* A1 */
+                  ((ac13 >> 9) & 1) << 4 |   /* A2 */
+                  ((ac13 >> 7) & 1) << 3 |   /* A4 */
+                  ((ac13 >> 5) & 1) << 2 |   /* B1 */
+                  ((ac13 >> 3) & 1) << 1 |   /* B2 */
+                  ((ac13 >> 1) & 1);         /* B4 */
+    int gray100 = ((ac13 >> 12) & 1) << 2 |  /* C1 */
+                  ((ac13 >> 10) & 1) << 1 |  /* C2 */
+                  ((ac13 >> 8) & 1);         /* C4 */
+    int n500 = 0, n100 = 0;
+
+    /* Convert the Gray codes to binary. */
+    for (; gray500; gray500 >>= 1) n500 ^= gray500;
+    for (; gray100; gray100 >>= 1) n100 ^= gray100;
+
+    if (n100 == 0 || n100 == 5 || n100 == 6) return 0; /* Invalid code. */
+    if (n100 == 7) n100 = 5;
+    /* The 100 feet count goes backward in odd 500 feet increments. */
+    if (n500 & 1) n100 = 6 - n100;
+    return n500*500 + n100*100 - 1300;
+}
+
 /* Decode the 13 bit AC altitude field (in DF 20 and others).
  * Returns the altitude, and set 'unit' to either MODES_UNIT_METERS
  * or MDOES_UNIT_FEETS. */
@@ -1002,7 +1038,8 @@ int decodeAC13Field(unsigned char *msg, int *unit) {
              * by 25, minus 1000. */
             return n*25-1000;
         } else {
-            /* TODO: Implement altitude where Q=0 and M=0 */
+            /* Q=0: altitude is encoded with the Gillham code. */
+            return decodeGillhamAltitude(((msg[2]&31)<<8) | msg[3]);
         }
     } else {
         *unit = MODES_UNIT_METERS;
@@ -1016,16 +1053,19 @@ int decodeAC13Field(unsigned char *msg, int *unit) {
 int decodeAC12Field(unsigned char *msg, int *unit) {
     int q_bit = msg[5] & 1;
 
+    *unit = MODES_UNIT_FEET;
     if (q_bit) {
         /* N is the 11 bit integer resulting from the removal of bit
          * Q */
-        *unit = MODES_UNIT_FEET;
         int n = ((msg[5]>>1)<<4) | ((msg[6]&0xF0) >> 4);
         /* The final altitude is due to the resulting number multiplied
          * by 25, minus 1000. */
         return n*25-1000;
     } else {
-        return 0;
+        /* Q=0: Gillham code. The 12 bit field is the 13 bit one without
+         * the M bit, so put back a zero M bit before decoding it. */
+        int ac12 = (msg[5]<<4) | ((msg[6]&0xF0) >> 4);
+        return decodeGillhamAltitude(((ac12 & 0xFC0) << 1) | (ac12 & 0x3F));
     }
 }
 
