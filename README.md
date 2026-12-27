@@ -228,6 +228,9 @@ The algorithm in aggressive mode is modified in the following ways:
   vector with the same height). Normally only messages without errors are
   checked.
 * It tries to fix DF17 messages trying every two bits combination.
+* Messages are also searched halfway between the samples. At 2 Mhz a pulse is
+  just one sample, so messages starting between two samples are lost otherwise.
+  This usually has the greatest effect, and also helps with DF 0/4/5/16/20/21.
 
 The use of aggressive mode is only advised in places where there is low traffic
 in order to have a chance to capture some more messages.
