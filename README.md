@@ -232,6 +232,15 @@ The algorithm in aggressive mode is modified in the following ways:
 The use of aggressive mode is only advised in places where there is low traffic
 in order to have a chance to capture some more messages.
 
+Steady carriers
+---
+
+Electronics near the antenna may put a steady carrier near 1090 Mhz (for
+instance the harmonic of a 10 Mhz reference clock), that adds to the noise and
+hides weak messages. With --remove-carriers such carriers are searched about
+once per second and subtracted from the signal. This uses more CPU, and is of no
+use if there is no carrier.
+
 Debug mode
 ---
 

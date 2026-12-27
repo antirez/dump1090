@@ -45,6 +45,7 @@
 #include <sys/select.h>
 #include "rtl-sdr.h"
 #include "anet.h"
+#include "carriers.h"
 
 #define MODES_DEFAULT_RATE         2000000
 #define MODES_DEFAULT_FREQ         1090000000
@@ -137,6 +138,7 @@ struct {
     pthread_cond_t data_cond;       /* Conditional variable associated. */
     unsigned char *data;            /* Raw IQ samples buffer */
     uint16_t *magnitude;            /* Magnitude vector */
+    float *iq;                      /* I/Q samples as floats, if needed. */
     uint32_t data_len;              /* Buffer length. */
     int fd;                         /* --ifile option file descriptor. */
     int data_ready;                 /* Data ready to be processed. */
@@ -177,6 +179,7 @@ struct {
     int onlyaddr;                   /* Print only ICAO addresses. */
     int metric;                     /* Use metric units. */
     int aggressive;                 /* Aggressive detection algorithm. */
+    int remove_carriers;            /* Subtract steady carriers. */
 
     /* Interactive mode */
     struct aircraft *aircrafts;
@@ -313,6 +316,7 @@ void modesInitConfig(void) {
     Modes.interactive_rows = MODES_INTERACTIVE_ROWS;
     Modes.interactive_ttl = MODES_INTERACTIVE_TTL;
     Modes.aggressive = 0;
+    Modes.remove_carriers = 0;
     Modes.interactive_rows = getTermRows();
     Modes.loop = 0;
     Modes.ppm_error = 0;
@@ -337,7 +341,8 @@ void modesInit(void) {
     Modes.aircrafts = NULL;
     Modes.interactive_last_update = 0;
     if ((Modes.data = malloc(Modes.data_len)) == NULL ||
-        (Modes.magnitude = malloc(Modes.data_len*2)) == NULL) {
+        (Modes.magnitude = malloc(Modes.data_len*2)) == NULL ||
+        (Modes.iq = malloc(Modes.data_len*sizeof(float))) == NULL) {
         fprintf(stderr, "Out of memory allocating data buffer.\n");
         exit(1);
     }
@@ -1486,6 +1491,20 @@ void displayModesMessage(struct modesMessage *mm) {
             printf("DF %d with good CRC received "
                    "(decoding still not implemented).\n",
                 mm->msgtype);
+    }
+}
+
+/* Like computeMagnitudeVector(), but the steady carriers are removed from the
+ * samples first. The result is in the scale of Modes.maglut. */
+void computeMagnitudeVectorNoCarriers(void) {
+    uint32_t j;
+
+    for (j = 0; j < Modes.data_len; j++) Modes.iq[j] = Modes.data[j]-127.5f;
+    removeCarriers(Modes.iq,Modes.data_len/2);
+    for (j = 0; j < Modes.data_len; j += 2) {
+        float i = Modes.iq[j], q = Modes.iq[j+1];
+        float mag = sqrtf(i*i+q*q)*360;
+        Modes.magnitude[j/2] = mag > 65535 ? 65535 : mag;
     }
 }
 
@@ -2857,6 +2876,7 @@ void showHelp(void) {
 "--no-fix                 Disable single-bits error correction using CRC.\n"
 "--no-crc-check           Disable messages with broken CRC (discouraged).\n"
 "--aggressive             More CPU for more messages (two bits fixes, ...).\n"
+"--remove-carriers        Remove steady carriers from the signal (more CPU).\n"
 "--stats                  With --ifile print stats at exit. No other output.\n"
 "--onlyaddr               Show only ICAO addresses (testing purposes).\n"
 "--metric                 Use metric units (meters, km/h, ...).\n"
@@ -2944,6 +2964,8 @@ int main(int argc, char **argv) {
             Modes.metric = 1;
         } else if (!strcmp(argv[j],"--aggressive")) {
             Modes.aggressive++;
+        } else if (!strcmp(argv[j],"--remove-carriers")) {
+            Modes.remove_carriers = 1;
         } else if (!strcmp(argv[j],"--interactive")) {
             Modes.interactive = 1;
         } else if (!strcmp(argv[j],"--interactive-rows")) {
@@ -3020,7 +3042,10 @@ int main(int argc, char **argv) {
             pthread_cond_wait(&Modes.data_cond,&Modes.data_mutex);
             continue;
         }
-        computeMagnitudeVector();
+        if (Modes.remove_carriers)
+            computeMagnitudeVectorNoCarriers();
+        else
+            computeMagnitudeVector();
 
         /* Signal to the other thread that we processed the available data
          * and we want more (useful for --ifile). */
