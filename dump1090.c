@@ -137,6 +137,8 @@ struct {
     pthread_cond_t data_cond;       /* Conditional variable associated. */
     unsigned char *data;            /* Raw IQ samples buffer */
     uint16_t *magnitude;            /* Magnitude vector */
+    uint16_t *halfway;              /* Magnitude between samples, see below. */
+    float *iq;                      /* I/Q samples as floats, if needed. */
     uint32_t data_len;              /* Buffer length. */
     int fd;                         /* --ifile option file descriptor. */
     int data_ready;                 /* Data ready to be processed. */
@@ -337,7 +339,9 @@ void modesInit(void) {
     Modes.aircrafts = NULL;
     Modes.interactive_last_update = 0;
     if ((Modes.data = malloc(Modes.data_len)) == NULL ||
-        (Modes.magnitude = malloc(Modes.data_len*2)) == NULL) {
+        (Modes.magnitude = malloc(Modes.data_len*2)) == NULL ||
+        (Modes.halfway = calloc(Modes.data_len/2,sizeof(uint16_t))) == NULL ||
+        (Modes.iq = malloc(Modes.data_len*sizeof(float))) == NULL) {
         fprintf(stderr, "Out of memory allocating data buffer.\n");
         exit(1);
     }
@@ -1508,6 +1512,35 @@ void computeMagnitudeVector(void) {
     }
 }
 
+/* Magnitude from floating point I/Q values, in the scale of Modes.maglut. */
+static uint16_t floatMagnitude(float i, float q) {
+    float mag = sqrtf(i*i+q*q)*360;
+    return mag > 65535 ? 65535 : mag;
+}
+
+/* At 2 Mhz a pulse is just one sample. When a message starts halfway between
+ * two samples, every sample is half a pulse and half the space next to it, so
+ * the message can't be read no matter how strong it is.
+ *
+ * However the signal between two samples is not lost, it can be computed from
+ * the I/Q samples around it (not from the magnitudes, as the phase matters).
+ * This function fills Modes.halfway[j] with the magnitude halfway between the
+ * samples j and j+1. The four coefficients are sin(pi*x)/(pi*x) for x = 0.5,
+ * 1.5, 2.5, 3.5, reduced to zero smoothly by a Hamming window. */
+void computeHalfwayVector(void) {
+    uint32_t j, len = Modes.data_len;
+    float *x = Modes.iq;
+
+    for (j = 0; j < len; j++) x[j] = Modes.data[j]-127.5f;
+    for (j = 6; j+9 < len; j += 2) {
+        float i = 0.6165f*(x[j]+x[j+2]) - 0.1525f*(x[j-2]+x[j+4]) +
+                  0.0465f*(x[j-4]+x[j+6]) - 0.0105f*(x[j-6]+x[j+8]);
+        float q = 0.6165f*(x[j+1]+x[j+3]) - 0.1525f*(x[j-1]+x[j+5]) +
+                  0.0465f*(x[j-3]+x[j+7]) - 0.0105f*(x[j-5]+x[j+9]);
+        Modes.halfway[j/2] = floatMagnitude(i,q);
+    }
+}
+
 /* Scale a sample value by a fixed-point factor, clamping to avoid overflow.
  * The scale is in 16384ths (so 16384 = 1.0, 32768 = 2.0, etc). */
 uint16_t scaleSample(uint16_t v, uint16_t scale) {
@@ -1597,15 +1630,17 @@ void applyPhaseCorrection(uint16_t *m) {
     }
 }
 
-/* Detect a Mode S messages inside the magnitude buffer pointed by 'm' and of
+/* Detect a Mode S messages inside the buffer pointed by 'magnitude' and of
  * size 'mlen' bytes. Every detected Mode S message is convert it into a
  * stream of bits and passed to the function to display it. */
-void detectModeS(uint16_t *m, uint32_t mlen) {
+void detectModeS(uint16_t *magnitude, uint32_t mlen) {
     unsigned char bits[MODES_LONG_MSG_BITS];
     unsigned char msg[MODES_LONG_MSG_BITS/2];
     uint16_t aux[MODES_LONG_MSG_BITS*2];
-    uint32_t j;
+    uint16_t *m;
+    uint32_t j, pos;
     int use_correction = 0;
+    int step = Modes.aggressive ? 1 : 2;
 
     /* The Mode S preamble is made of impulses of 0.5 microseconds at
      * the following time offsets:
@@ -1630,10 +1665,14 @@ void detectModeS(uint16_t *m, uint32_t mlen) {
      * 8   --
      * 9   -------------------
      */
-    for (j = 0; j < mlen - MODES_FULL_LEN*2; j++) {
+    /* The position is counted in half samples. The odd ones, between the
+     * samples, are only tried in aggressive mode. */
+    for (pos = 0; pos < (mlen - MODES_FULL_LEN*2)*2; pos += step) {
         int low, high, delta, i, errors;
         int good_message = 0;
 
+        j = pos/2;
+        m = (pos & 1) ? Modes.halfway : magnitude;
         if (use_correction) goto good_preamble; /* We already checked it. */
 
         /* First check of relations between the first 10 samples
@@ -1807,7 +1846,7 @@ good_preamble:
 
             /* Skip this message if we are sure it's fine. */
             if (mm.crcok) {
-                j += (MODES_PREAMBLE_US+(msglen*8))*2;
+                pos += (MODES_PREAMBLE_US+(msglen*8))*2*2;
                 good_message = 1;
                 if (use_correction)
                     mm.phase_corrected = 1;
@@ -1824,7 +1863,7 @@ good_preamble:
 
         /* Retry with phase correction if possible. */
         if (!good_message && !use_correction) {
-            j--;
+            pos -= step;
             use_correction = 1;
         } else {
             use_correction = 0;
@@ -3021,6 +3060,7 @@ int main(int argc, char **argv) {
             continue;
         }
         computeMagnitudeVector();
+        if (Modes.aggressive) computeHalfwayVector();
 
         /* Signal to the other thread that we processed the available data
          * and we want more (useful for --ifile). */
